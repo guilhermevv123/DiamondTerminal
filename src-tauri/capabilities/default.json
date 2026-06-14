@@ -8,6 +8,8 @@
     "core:window:allow-start-dragging",
     "core:event:default",
     "shell:allow-open",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "clipboard-manager:allow-read-image",
+    "clipboard-manager:allow-read-text"
   ]
 }

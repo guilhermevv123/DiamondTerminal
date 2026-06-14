@@ -3,12 +3,20 @@ import { useState } from "react";
 interface Props {
   onStart: (count: number) => void;
   onOpenSettings: () => void;
+  onRestore: () => void;
+  hasSession: boolean;
   folder: string;
 }
 
 const OPTIONS = [1, 2, 3, 4, 6, 9];
 
-export default function Launcher({ onStart, onOpenSettings, folder }: Props) {
+export default function Launcher({
+  onStart,
+  onOpenSettings,
+  onRestore,
+  hasSession,
+  folder,
+}: Props) {
   const [count, setCount] = useState(2);
 
   return (
@@ -53,6 +61,12 @@ export default function Launcher({ onStart, onOpenSettings, folder }: Props) {
         <button className="launcher__start" onClick={() => onStart(count)}>
           Abrir {count} {count === 1 ? "terminal" : "terminais"} →
         </button>
+
+        {hasSession && (
+          <button className="launcher__restore" onClick={onRestore}>
+            ↻ Restaurar última sessão
+          </button>
+        )}
 
         <button className="launcher__settings-link" onClick={onOpenSettings}>
           {folder

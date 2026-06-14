@@ -1,5 +1,6 @@
 mod pty;
 mod transcribe;
+mod ai;
 
 use base64::Engine;
 use pty::PtyManager;
@@ -74,11 +75,23 @@ async fn transcribe_audio(
     transcribe::transcribe(api_key, model, audio_base64, filename, language).await
 }
 
+#[tauri::command]
+async fn ai_chat(
+    api_key: String,
+    model: String,
+    system: String,
+    user: String,
+    json_mode: bool,
+) -> Result<String, String> {
+    ai::chat(api_key, model, system, user, json_mode).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(PtyManager::new())
         .invoke_handler(tauri::generate_handler![
             create_terminal,
@@ -86,7 +99,8 @@ pub fn run() {
             resize_terminal,
             close_terminal,
             transcribe_audio,
-            save_image
+            save_image,
+            ai_chat
         ])
         .setup(|app| {
             #[cfg(debug_assertions)]

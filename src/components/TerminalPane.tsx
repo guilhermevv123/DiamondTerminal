@@ -59,7 +59,8 @@ export default function TerminalPane({
         dragOver ? "pane--dragover" : ""
       }`}
       data-term-id={id}
-      onMouseDown={onFocus}
+      onMouseDownCapture={onFocus}
+      onFocusCapture={onFocus}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);

@@ -3,6 +3,7 @@ import Launcher from "./components/Launcher";
 import SplitView from "./components/SplitView";
 import SettingsModal from "./components/SettingsModal";
 import NotesPanel from "./components/NotesPanel";
+import ComposeBar from "./components/ComposeBar";
 import { PaneNode } from "./types";
 import {
   buildLayout,
@@ -21,7 +22,8 @@ import {
 } from "./lib/settings";
 import { Recorder } from "./lib/recorder";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { quotePath, saveImageBlob } from "./lib/images";
+import { quotePath, clipboardImageToPath } from "./lib/images";
+import { loadSession, saveSession } from "./lib/session";
 
 type View = "launcher" | "workspace";
 type MicState = "idle" | "recording" | "transcribing";
@@ -34,6 +36,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mic, setMic] = useState<MicState>("idle");
   const [notesOpen, setNotesOpen] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const recorderRef = useRef<Recorder | null>(null);
   const focusedIdRef = useRef<string | null>(null);
@@ -56,6 +59,31 @@ export default function App() {
     setTree(next);
     setFocusedId(collectIds(next)[0] ?? null);
     setView("workspace");
+  };
+
+  // Persist the current layout so it can be restored after closing the app.
+  useEffect(() => {
+    if (tree) saveSession(tree);
+  }, [tree]);
+
+  // Reopen the last saved layout (recreates the same panes + startup commands).
+  const restoreSession = () => {
+    const saved = loadSession();
+    if (!saved) return;
+    setTree(saved);
+    setFocusedId(collectIds(saved)[0] ?? null);
+    setView("workspace");
+  };
+
+  // Send composed/dictated text to the focused terminal without stealing focus.
+  const sendCompose = (text: string): boolean => {
+    const id = focusedIdRef.current;
+    if (!id) {
+      flash("Clique em um terminal primeiro.");
+      return false;
+    }
+    terminals.insertText(id, text + "\r");
+    return true;
   };
 
   const handleSplit = useCallback((id: string, dir: "row" | "col") => {
@@ -102,6 +130,24 @@ export default function App() {
     saveSettings(s);
     setSettingsOpen(false);
   };
+
+  // Paste an image from the clipboard into the focused terminal (as a file path).
+  const pasteImage = useCallback(async (silent: boolean) => {
+    const id = focusedIdRef.current;
+    if (!id) {
+      if (!silent) flash("Clique em um terminal primeiro.");
+      return;
+    }
+    try {
+      const path = await clipboardImageToPath();
+      terminals.insertText(id, quotePath(path));
+      terminals.focus(id);
+      flash("Imagem colada ✓");
+    } catch {
+      if (!silent) flash("Nenhuma imagem na área de transferência.");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ---- Voice transcription -------------------------------------------------
   const toggleMic = async () => {
@@ -181,13 +227,17 @@ export default function App() {
       } else if (e.key === "w") {
         e.preventDefault();
         handleClose(focusedId);
+      } else if (e.key === "v" && !e.shiftKey) {
+        // Try pasting a clipboard image; stay silent so normal text paste
+        // (handled by the terminal) isn't interrupted by a toast.
+        pasteImage(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, focusedId, handleSplit, handleClose]);
+  }, [view, focusedId, handleSplit, handleClose, pasteImage]);
 
-  // ---- Image drop (Finder) and image paste (clipboard) --------------------
+  // ---- Image drop from Finder ---------------------------------------------
   useEffect(() => {
     let unlisten: (() => void) | undefined;
 
@@ -196,9 +246,8 @@ export default function App() {
         if (event.payload.type !== "drop") return;
         const paths = event.payload.paths;
         if (!paths || paths.length === 0) return;
-        const dpr = window.devicePixelRatio || 1;
         const { x, y } = event.payload.position;
-        const id = paneIdAt(x / dpr, y / dpr) ?? focusedIdRef.current;
+        const id = paneIdAtPhysical(x, y) ?? focusedIdRef.current;
         if (!id) return;
         // Insert each dropped file's real path (agents read images by path).
         terminals.insertText(id, paths.map(quotePath).join(""));
@@ -208,35 +257,8 @@ export default function App() {
         unlisten = u;
       });
 
-    const onPaste = async (e: ClipboardEvent) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      const imageItem = Array.from(items).find((it) =>
-        it.type.startsWith("image/")
-      );
-      if (!imageItem) return; // let xterm handle normal text paste
-      const file = imageItem.getAsFile();
-      if (!file) return;
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        const path = await saveImageBlob(file);
-        const id = focusedIdRef.current;
-        if (id) {
-          terminals.insertText(id, quotePath(path));
-          terminals.focus(id);
-        } else {
-          flash("Clique em um terminal primeiro.");
-        }
-      } catch {
-        flash("Não consegui colar a imagem.");
-      }
-    };
-    document.addEventListener("paste", onPaste, true);
-
     return () => {
       unlisten?.();
-      document.removeEventListener("paste", onPaste, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -255,6 +277,8 @@ export default function App() {
         <Launcher
           onStart={start}
           onOpenSettings={() => setSettingsOpen(true)}
+          onRestore={restoreSession}
+          hasSession={!!loadSession()}
           folder={settings.folder}
         />
         {settingsModal}
@@ -298,6 +322,20 @@ export default function App() {
             ▤ Abaixo
           </button>
           <button
+            className={`topbar__btn ${composeOpen ? "topbar__btn--on" : ""}`}
+            title="Barra para ditar/escrever e enviar ao terminal"
+            onClick={() => setComposeOpen((v) => !v)}
+          >
+            ✏️ Ditar
+          </button>
+          <button
+            className="topbar__btn"
+            title="Colar imagem da área de transferência (⌘V)"
+            onClick={() => pasteImage(false)}
+          >
+            📷 Imagem
+          </button>
+          <button
             className={`topbar__btn ${notesOpen ? "topbar__btn--on" : ""}`}
             title="Bloco de notas por grupos"
             onClick={() => setNotesOpen((v) => !v)}
@@ -336,6 +374,16 @@ export default function App() {
         {notesOpen && <NotesPanel onClose={() => setNotesOpen(false)} />}
       </div>
 
+      {composeOpen && (
+        <ComposeBar
+          targetLabel={
+            focusedId ? `terminal ${indexOf(focusedId) + 1}` : null
+          }
+          onSend={sendCompose}
+          onClose={() => setComposeOpen(false)}
+        />
+      )}
+
       {settingsModal}
       {toast && <div className="toast">{toast}</div>}
     </div>
@@ -347,4 +395,25 @@ function paneIdAt(x: number, y: number): string | null {
   const el = document.elementFromPoint(x, y) as HTMLElement | null;
   const pane = el?.closest(".pane") as HTMLElement | null;
   return pane?.getAttribute("data-term-id") ?? null;
+}
+
+/**
+ * Tauri reports drop coordinates in physical pixels, but elementFromPoint wants
+ * CSS pixels. On Retina the two differ by devicePixelRatio. We try the CSS
+ * conversion first and fall back to the raw value so the right pane is found
+ * regardless of how the platform reports the position.
+ */
+function paneIdAtPhysical(x: number, y: number): string | null {
+  const dpr = window.devicePixelRatio || 1;
+  const candidates: Array<[number, number]> = [
+    [x / dpr, y / dpr],
+    [x, y],
+  ];
+  for (const [cx, cy] of candidates) {
+    if (cx <= window.innerWidth && cy <= window.innerHeight) {
+      const id = paneIdAt(cx, cy);
+      if (id) return id;
+    }
+  }
+  return null;
 }
